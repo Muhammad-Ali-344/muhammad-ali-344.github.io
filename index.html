@@ -110,7 +110,7 @@
             <!-- Top Left: Personal Brand & Identity -->
             <div class="nav-island nav-island-brand">
                 <button type="button" class="nav-avatar-btn" id="avatar-zoom-trigger" title="Click to view photo">
-                    <img src="assets/profile.webp" alt="Muhammad Ali" class="nav-avatar-img" width="36" height="36">
+                    <img src="assets/profile.webp" alt="Muhammad Ali" class="nav-avatar-img" width="36" height="36" decoding="async">
                     <span class="nav-avatar-status" aria-label="Status: Online"></span>
                 </button>
                 <a href="#hero" class="nav-logo-text">MUHAMMAD ALI<span>.DEV</span></a>
@@ -1218,7 +1218,7 @@
             <button class="modal-close-btn" id="profile-modal-close" aria-label="Close Profile Details"><i class="fa-solid fa-xmark"></i></button>
             <div class="profile-modal-body">
                 <div class="profile-modal-img-wrap">
-                    <img src="assets/profile.webp" alt="Muhammad Ali" class="profile-modal-img">
+                    <img src="assets/profile.webp" alt="Muhammad Ali" class="profile-modal-img" loading="lazy" decoding="async" width="180" height="180">
                 </div>
                 <div class="profile-modal-info">
                     <span class="section-tag">&lt; GAME DEVELOPER &amp; 3D GENERALIST &gt;</span>
@@ -1284,6 +1284,6 @@
     </div>
 
     <!-- Custom Script -->
-    <script src="script.js"></script>
+    <script src="script.js" defer></script>
 </body>
 </html>

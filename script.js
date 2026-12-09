@@ -10,41 +10,56 @@ document.addEventListener('DOMContentLoaded', () => {
     initHeroTyping();
     initHeroPortraitParallax();
     initSpotlightAndTilt();
-    initNavbarScroll();
+    initScrollEngine();
     initPortfolioFilters();
     initProjectModals();
     initProfileModal();
     initContactForm();
-    // New premium features
     initCustomCursor();
-    initScrollProgress();
     initScrollReveal();
-    initHeroScrollParallax();
+    initOffscreenAnimationPauser();
     initMagneticButtons();
 });
 
+// Shared performance hooks
+let refreshScrollMetrics = () => {};
+let setCanvasPausedByOverlay = () => {};
+
 /* ==========================================================================
-   1. AMBIENT CYBER PARTICLE CANVAS (Dark Void Mesh)
+   1. AMBIENT CYBER PARTICLE CANVAS (Optimized 30fps Throttled Void Mesh)
    ========================================================================== */
 function initBgCanvas() {
     const canvas = document.getElementById('bg-canvas');
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        canvas.style.display = 'none';
+        return;
+    }
 
+    const ctx = canvas.getContext('2d', { alpha: true });
     let width = canvas.width = window.innerWidth;
     let height = canvas.height = window.innerHeight;
 
+    let isLightTheme = document.documentElement.getAttribute('data-theme') === 'light';
+    const themeObserver = new MutationObserver(() => {
+        isLightTheme = document.documentElement.getAttribute('data-theme') === 'light';
+    });
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+    let resizeTimer = null;
     window.addEventListener('resize', () => {
-        width = canvas.width = window.innerWidth;
-        height = canvas.height = window.innerHeight;
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+            width = canvas.width = window.innerWidth;
+            height = canvas.height = window.innerHeight;
+        }, 150);
     }, { passive: true });
 
+    const particleCount = Math.min(Math.floor(width / 36), 34);
     const particles = [];
-    const particleCount = Math.min(Math.floor(width / 24), 45);
+    const mouse = { x: null, y: null, radiusSq: 160 * 160, radius: 160 };
 
-    let mouse = { x: null, y: null, radius: 160 };
-
-    window.addEventListener('mousemove', (e) => {
+    window.addEventListener('pointermove', (e) => {
         mouse.x = e.clientX;
         mouse.y = e.clientY;
     }, { passive: true });
@@ -57,14 +72,14 @@ function initBgCanvas() {
         reset() {
             this.x = Math.random() * width;
             this.y = Math.random() * height;
-            this.radius = Math.random() * 2 + 1;
-            this.vx = (Math.random() - 0.5) * 0.4;
-            this.vy = -(Math.random() * 0.35 + 0.1);
+            this.radius = Math.random() * 1.8 + 1;
+            // Tuned for 30fps cadence (equivalent speed to 60fps 0.4/0.35)
+            this.vx = (Math.random() - 0.5) * 0.7;
+            this.vy = -(Math.random() * 0.6 + 0.18);
             this.alpha = Math.random() * 0.35 + 0.1;
             this.maxAlpha = this.alpha;
-            this.pulse = Math.random() * 0.015 + 0.005;
+            this.pulse = Math.random() * 0.025 + 0.008;
             this.pulseDir = 1;
-            // Electric Cyan or Cyber Amber
             this.isCyan = Math.random() > 0.3;
         }
 
@@ -85,25 +100,13 @@ function initBgCanvas() {
                 const dx = mouse.x - this.x;
                 const dy = mouse.y - this.y;
                 const distSq = dx * dx + dy * dy;
-                if (distSq < mouse.radius * mouse.radius) {
+                if (distSq > 0.01 && distSq < mouse.radiusSq) {
                     const dist = Math.sqrt(distSq);
-                    const angle = Math.atan2(dy, dx);
-                    const force = (mouse.radius - dist) / mouse.radius;
-                    this.x -= Math.cos(angle) * force * 1.5;
-                    this.y -= Math.sin(angle) * force * 1.5;
+                    const force = ((mouse.radius - dist) / mouse.radius) * 2.2 / dist;
+                    this.x -= dx * force;
+                    this.y -= dy * force;
                 }
             }
-        }
-
-        draw(isLight) {
-            const color = isLight
-                ? (this.isCyan ? '0, 119, 182' : '217, 119, 6')
-                : (this.isCyan ? '0, 240, 255' : '255, 183, 3');
-            const alpha = isLight ? Math.min(this.alpha * 1.6, 0.45) : this.alpha;
-            ctx.beginPath();
-            ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
-            ctx.fillStyle = `rgba(${color}, ${alpha})`;
-            ctx.fill();
         }
     }
 
@@ -111,42 +114,100 @@ function initBgCanvas() {
         particles.push(new CyberParticle());
     }
 
-    let isVisible = true;
+    const CONNECT_DIST = 110;
+    const CONNECT_DIST_SQ = CONNECT_DIST * CONNECT_DIST;
+    const FRAME_INTERVAL = 1000 / 30; // Smooth 30fps saves 50% CPU/GPU canvas work
+    let lastFrameTime = 0;
+    let rafId = null;
+    let isTabVisible = !document.hidden;
+    let isPausedByOverlay = false;
+
+    function startLoop() {
+        if (rafId === null && isTabVisible && !isPausedByOverlay) {
+            lastFrameTime = 0;
+            rafId = requestAnimationFrame(animate);
+        }
+    }
+
+    function stopLoop() {
+        if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+        }
+    }
+
+    setCanvasPausedByOverlay = (paused) => {
+        isPausedByOverlay = paused;
+        if (paused) stopLoop();
+        else startLoop();
+    };
+
     document.addEventListener('visibilitychange', () => {
-        isVisible = !document.hidden;
+        isTabVisible = !document.hidden;
+        if (isTabVisible) startLoop();
+        else stopLoop();
     });
 
-    function animate() {
-        if (isVisible) {
-            ctx.clearRect(0, 0, width, height);
-            const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    function animate(now) {
+        if (!isTabVisible || isPausedByOverlay) {
+            rafId = null;
+            return;
+        }
+        rafId = requestAnimationFrame(animate);
 
-            for (let i = 0; i < particles.length; i++) {
-                particles[i].update();
-                particles[i].draw(isLight);
+        if (now - lastFrameTime < FRAME_INTERVAL) return;
+        lastFrameTime = now;
 
-                // Faint distance connectors
-                for (let j = i + 1; j < particles.length; j++) {
-                    const dx = particles[i].x - particles[j].x;
-                    const dy = particles[i].y - particles[j].y;
-                    const dist = Math.sqrt(dx * dx + dy * dy);
+        ctx.clearRect(0, 0, width, height);
 
-                    if (dist < 110) {
-                        ctx.beginPath();
-                        ctx.moveTo(particles[i].x, particles[i].y);
-                        ctx.lineTo(particles[j].x, particles[j].y);
-                        const connectorColor = isLight ? '0, 119, 182' : '0, 240, 255';
-                        const connectorAlpha = isLight ? 0.12 * (1 - dist / 110) : 0.08 * (1 - dist / 110);
-                        ctx.strokeStyle = `rgba(${connectorColor}, ${connectorAlpha})`;
-                        ctx.lineWidth = 0.6;
-                        ctx.stroke();
-                    }
+        const cyanRgb = isLightTheme ? '0, 119, 182' : '0, 240, 255';
+        const amberRgb = isLightTheme ? '217, 119, 6' : '255, 183, 3';
+        const lineBaseAlpha = isLightTheme ? 0.1 : 0.07;
+
+        // Update particles and draw connectors in one clean stroke path
+        ctx.lineWidth = 0.6;
+        ctx.strokeStyle = `rgba(${cyanRgb}, ${lineBaseAlpha})`;
+        ctx.beginPath();
+
+        for (let i = 0; i < particleCount; i++) {
+            const p = particles[i];
+            p.update();
+
+            for (let j = i + 1; j < particleCount; j++) {
+                const q = particles[j];
+                const dx = p.x - q.x;
+                const dy = p.y - q.y;
+                if (dx * dx + dy * dy < CONNECT_DIST_SQ) {
+                    ctx.moveTo(p.x, p.y);
+                    ctx.lineTo(q.x, q.y);
                 }
             }
         }
-        requestAnimationFrame(animate);
+        ctx.stroke();
+
+        // Batch particles into two fills (cyan & amber) instead of N separate fill() calls
+        ctx.fillStyle = `rgba(${cyanRgb}, ${isLightTheme ? 0.35 : 0.28})`;
+        ctx.beginPath();
+        for (let i = 0; i < particleCount; i++) {
+            const p = particles[i];
+            if (!p.isCyan) continue;
+            ctx.moveTo(p.x + p.radius, p.y);
+            ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        }
+        ctx.fill();
+
+        ctx.fillStyle = `rgba(${amberRgb}, ${isLightTheme ? 0.35 : 0.28})`;
+        ctx.beginPath();
+        for (let i = 0; i < particleCount; i++) {
+            const p = particles[i];
+            if (p.isCyan) continue;
+            ctx.moveTo(p.x + p.radius, p.y);
+            ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        }
+        ctx.fill();
     }
-    animate();
+
+    startLoop();
 }
 
 /* ==========================================================================
@@ -205,6 +266,7 @@ function initThemeToggle() {
         }
 
         // Initialize Curtain with direction classes
+        setCanvasPausedByOverlay(true);
         curtain.className = 'theme-transition-curtain is-active';
         curtain.classList.add(currentTheme === 'light' ? 'from-light' : 'from-dark');
         curtain.classList.add(nextTheme === 'light' ? 'to-light' : 'to-dark');
@@ -250,6 +312,7 @@ function initThemeToggle() {
                 setTimeout(() => {
                     curtain.className = 'theme-transition-curtain';
                     isTransitioning = false;
+                    setCanvasPausedByOverlay(false);
                 }, 600); // 1180ms + 600ms = 1780ms
 
             }, 600); // 580ms + 600ms = 1180ms
@@ -269,12 +332,18 @@ function initThemeToggle() {
    ========================================================================== */
 let audioCtx = null;
 let soundEnabled = true;
+let hasUserInteracted = false;
 
 function initWebAudio() {
     const soundToggle = document.getElementById('sound-toggle');
     if (!soundToggle) return;
 
+    const markInteracted = () => { hasUserInteracted = true; };
+    window.addEventListener('pointerdown', markInteracted, { once: true, passive: true });
+    window.addEventListener('keydown', markInteracted, { once: true, passive: true });
+
     soundToggle.addEventListener('click', () => {
+        hasUserInteracted = true;
         soundEnabled = !soundEnabled;
         const icon = soundToggle.querySelector('i');
         const span = soundToggle.querySelector('span');
@@ -289,19 +358,31 @@ function initWebAudio() {
         }
     });
 
-    const interactiveBtns = document.querySelectorAll('.btn, .nav-link, .vnav-rail-link, .vnav-link, .mobile-nav-link, .theme-toggle-btn, .sound-toggle-btn, .filter-btn, .side-rail-social-btn, .timeline-content, .discipline-card');
-    interactiveBtns.forEach(btn => {
-        btn.addEventListener('mouseenter', () => {
-            if (soundEnabled) playTone(420, 'sine', 0.03, 0.02);
-        });
-        btn.addEventListener('click', () => {
-            if (soundEnabled) playTone(650, 'sine', 0.08, 0.06);
-        });
-    });
+    const interactiveSelector = '.btn, .nav-link, .vnav-rail-link, .vnav-link, .mobile-nav-link, .theme-toggle-btn, .sound-toggle-btn, .filter-btn, .side-rail-social-btn, .timeline-content, .discipline-card';
+    let lastHoveredEl = null;
+
+    document.addEventListener('pointerover', (e) => {
+        if (!soundEnabled || !hasUserInteracted) return;
+        const match = e.target.closest(interactiveSelector);
+        if (match && match !== lastHoveredEl) {
+            lastHoveredEl = match;
+            playTone(420, 'sine', 0.03, 0.02);
+        } else if (!match) {
+            lastHoveredEl = null;
+        }
+    }, { passive: true });
+
+    document.addEventListener('click', (e) => {
+        if (!soundEnabled) return;
+        if (e.target.closest(interactiveSelector)) {
+            hasUserInteracted = true;
+            playTone(650, 'sine', 0.08, 0.06);
+        }
+    }, { passive: true });
 }
 
 function playTone(freq, type = 'sine', duration = 0.1, vol = 0.08) {
-    if (!soundEnabled) return;
+    if (!soundEnabled || !hasUserInteracted) return;
     try {
         if (!audioCtx) {
             audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -380,9 +461,11 @@ function initHeroTyping() {
 }
 
 /* ==========================================================================
-   4. HERO PORTRAIT 3D PERSPECTIVE TILT & FLOATING CHIP PARALLAX
+   4. HERO PORTRAIT 3D PERSPECTIVE TILT & FLOATING CHIP PARALLAX (On-Demand rAF)
    ========================================================================== */
 function initHeroPortraitParallax() {
+    if (window.matchMedia('(hover: none)').matches) return;
+
     const stage = document.getElementById('hero-portrait-stage');
     const wrapper = document.getElementById('hero-portrait-wrapper');
     const chip1 = document.getElementById('chip-1');
@@ -395,130 +478,240 @@ function initHeroPortraitParallax() {
     let targetRotY = 0;
     let currentRotX = 0;
     let currentRotY = 0;
+    let stageRect = null;
+    let rafId = null;
+
+    function renderTilt() {
+        currentRotX += (targetRotX - currentRotX) * 0.14;
+        currentRotY += (targetRotY - currentRotY) * 0.14;
+
+        wrapper.style.transform = `rotateX(${currentRotX.toFixed(2)}deg) rotateY(${currentRotY.toFixed(2)}deg)`;
+
+        if (Math.abs(targetRotX - currentRotX) > 0.02 || Math.abs(targetRotY - currentRotY) > 0.02) {
+            rafId = requestAnimationFrame(renderTilt);
+        } else {
+            currentRotX = targetRotX;
+            currentRotY = targetRotY;
+            wrapper.style.transform = (currentRotX === 0 && currentRotY === 0)
+                ? ''
+                : `rotateX(${currentRotX.toFixed(2)}deg) rotateY(${currentRotY.toFixed(2)}deg)`;
+            rafId = null;
+        }
+    }
+
+    function ensureRaf() {
+        if (rafId === null) {
+            rafId = requestAnimationFrame(renderTilt);
+        }
+    }
+
+    stage.addEventListener('mouseenter', () => {
+        stageRect = stage.getBoundingClientRect();
+    }, { passive: true });
 
     stage.addEventListener('mousemove', (e) => {
-        const rect = stage.getBoundingClientRect();
-        const centerX = rect.left + rect.width / 2;
-        const centerY = rect.top + rect.height / 2;
+        if (!stageRect) stageRect = stage.getBoundingClientRect();
+        const centerX = stageRect.left + stageRect.width / 2;
+        const centerY = stageRect.top + stageRect.height / 2;
 
-        const deltaX = (e.clientX - centerX) / (rect.width / 2);
-        const deltaY = (e.clientY - centerY) / (rect.height / 2);
+        const deltaX = (e.clientX - centerX) / (stageRect.width / 2);
+        const deltaY = (e.clientY - centerY) / (stageRect.height / 2);
 
-        targetRotX = -deltaY * 12; // tilt max 12 deg
+        targetRotX = -deltaY * 12;
         targetRotY = deltaX * 12;
 
-        // Inverse parallax for floating chips
-        if (chip1) chip1.style.transform = `translate(${deltaX * -15}px, ${deltaY * -15}px)`;
-        if (chip2) chip2.style.transform = `translate(${deltaX * -22}px, ${deltaY * -22}px)`;
-        if (chip3) chip3.style.transform = `translate(${deltaX * -18}px, ${deltaY * -18}px)`;
-    });
+        if (chip1) chip1.style.transform = `translate3d(${(deltaX * -15).toFixed(1)}px, ${(deltaY * -15).toFixed(1)}px, 0)`;
+        if (chip2) chip2.style.transform = `translate3d(${(deltaX * -22).toFixed(1)}px, ${(deltaY * -22).toFixed(1)}px, 0)`;
+        if (chip3) chip3.style.transform = `translate3d(${(deltaX * -18).toFixed(1)}px, ${(deltaY * -18).toFixed(1)}px, 0)`;
+
+        ensureRaf();
+    }, { passive: true });
 
     stage.addEventListener('mouseleave', () => {
+        stageRect = null;
         targetRotX = 0;
         targetRotY = 0;
         if (chip1) chip1.style.transform = '';
         if (chip2) chip2.style.transform = '';
         if (chip3) chip3.style.transform = '';
-    });
-
-    function renderTilt() {
-        currentRotX += (targetRotX - currentRotX) * 0.1;
-        currentRotY += (targetRotY - currentRotY) * 0.1;
-
-        wrapper.style.transform = `rotateX(${currentRotX.toFixed(2)}deg) rotateY(${currentRotY.toFixed(2)}deg)`;
-        requestAnimationFrame(renderTilt);
-    }
-    renderTilt();
+        ensureRaf();
+    }, { passive: true });
 }
 
 /* ==========================================================================
-   5. 21ST.DEV STYLE SPOTLIGHT & CARD TILT
+   5. 21ST.DEV STYLE SPOTLIGHT & CARD TILT (rAF-Throttled + Cached Rects)
    ========================================================================== */
 function initSpotlightAndTilt() {
+    if (window.matchMedia('(hover: none)').matches) return;
+
     const cards = document.querySelectorAll('.spotlight-card');
 
     cards.forEach(card => {
-        card.addEventListener('mousemove', (e) => {
-            const rect = card.getBoundingClientRect();
-            const x = e.clientX - rect.left;
-            const y = e.clientY - rect.top;
+        const isFlagship = card.classList.contains('flagship-card');
+        let rect = null;
+        let rafId = null;
+        let lastX = 0;
+        let lastY = 0;
 
-            card.style.setProperty('--mouse-x', `${x}px`);
-            card.style.setProperty('--mouse-y', `${y}px`);
-
-            // Subtle 3D card tilt on desktop
-            if (window.innerWidth > 992 && !card.classList.contains('flagship-card')) {
-                const centerX = rect.width / 2;
-                const centerY = rect.height / 2;
-                const rotX = -((y - centerY) / centerY) * 6;
-                const rotY = ((x - centerX) / centerX) * 6;
-                card.style.transform = `perspective(800px) rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) translateY(-4px)`;
+        card.addEventListener('mouseenter', () => {
+            rect = card.getBoundingClientRect();
+            if (window.innerWidth > 992 && !isFlagship) {
+                card.classList.add('is-tilting');
             }
-        });
+        }, { passive: true });
+
+        card.addEventListener('mousemove', (e) => {
+            lastX = e.clientX;
+            lastY = e.clientY;
+            if (rafId !== null) return;
+
+            rafId = requestAnimationFrame(() => {
+                rafId = null;
+                if (!rect) rect = card.getBoundingClientRect();
+                const x = lastX - rect.left;
+                const y = lastY - rect.top;
+
+                card.style.setProperty('--mouse-x', `${x.toFixed(1)}px`);
+                card.style.setProperty('--mouse-y', `${y.toFixed(1)}px`);
+
+                if (window.innerWidth > 992 && !isFlagship) {
+                    const centerX = rect.width * 0.5;
+                    const centerY = rect.height * 0.5;
+                    const rotX = -((y - centerY) / centerY) * 6;
+                    const rotY = ((x - centerX) / centerX) * 6;
+                    card.style.transform = `perspective(800px) rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) translate3d(0, -4px, 0)`;
+                }
+            });
+        }, { passive: true });
 
         card.addEventListener('mouseleave', () => {
-            if (window.innerWidth > 992 && !card.classList.contains('flagship-card')) {
+            if (rafId !== null) {
+                cancelAnimationFrame(rafId);
+                rafId = null;
+            }
+            rect = null;
+            card.classList.remove('is-tilting');
+            if (window.innerWidth > 992 && !isFlagship) {
                 card.style.transform = '';
             }
-        });
+        }, { passive: true });
     });
 }
 
 /* ==========================================================================
-   6. NAVBAR SCROLL, ACTIVE SECTIONS & MOBILE DRAWER
+   6. UNIFIED SCROLL ENGINE (Active Nav, Progress Bar, Hero Parallax, Drawer)
+   Zero forced layout reflows during scroll — cached metrics + single rAF
    ========================================================================== */
-function initNavbarScroll() {
+function initScrollEngine() {
     const navbar = document.getElementById('navbar');
-    const sections = document.querySelectorAll('section[id]');
-    const navLinks = document.querySelectorAll('.vnav-rail-link, .vnav-link, .mobile-nav-link');
+    const sections = Array.from(document.querySelectorAll('section[id]'));
+    const navLinks = Array.from(document.querySelectorAll('.vnav-rail-link, .vnav-link, .mobile-nav-link'));
+    const progressBar = document.getElementById('scroll-progress');
+    const heroSection = document.getElementById('hero');
+    const portraitStage = document.getElementById('hero-portrait-stage');
+    const heroContent = document.querySelector('.hero-content');
     const mobileToggle = document.getElementById('mobile-toggle');
     const mobileDrawer = document.getElementById('mobile-nav-drawer');
 
+    let sectionMetrics = [];
+    let docScrollable = 1;
+    let heroHeight = 800;
+    let lastActiveSection = '';
+    let heroWasPast = false;
     let isTicking = false;
 
-    function updateActiveNav() {
+    function computeMetrics() {
+        sectionMetrics = sections.map(sec => ({
+            id: sec.id,
+            top: sec.offsetTop,
+            bottom: sec.offsetTop + sec.offsetHeight
+        }));
+        docScrollable = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
+        heroHeight = heroSection ? Math.max(heroSection.offsetHeight, 1) : 800;
+    }
+
+    refreshScrollMetrics = () => {
+        computeMetrics();
+        onScrollFrame();
+    };
+
+    function onScrollFrame() {
+        isTicking = false;
+        const scrollY = window.scrollY;
+
+        // 1. GPU-only Scroll Progress Bar (scaleX)
+        if (progressBar) {
+            const ratio = Math.min(Math.max(scrollY / docScrollable, 0), 1);
+            progressBar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+        }
+
+        // 2. Hero Scroll Parallax (only while hero is in/near viewport)
+        if (portraitStage) {
+            if (scrollY <= heroHeight + 80) {
+                heroWasPast = false;
+                const progress = Math.min(scrollY / heroHeight, 1);
+                portraitStage.style.transform = `translate3d(0, ${(progress * 60).toFixed(1)}px, 0)`;
+                portraitStage.style.opacity = `${(1 - progress * 0.6).toFixed(3)}`;
+                if (heroContent) {
+                    heroContent.style.transform = `translate3d(0, ${(progress * -30).toFixed(1)}px, 0)`;
+                    heroContent.style.opacity = `${(1 - progress * 0.4).toFixed(3)}`;
+                }
+            } else if (!heroWasPast) {
+                heroWasPast = true;
+                portraitStage.style.transform = 'translate3d(0, 60px, 0)';
+                portraitStage.style.opacity = '0.4';
+                if (heroContent) {
+                    heroContent.style.transform = 'translate3d(0, -30px, 0)';
+                    heroContent.style.opacity = '0.6';
+                }
+            }
+        }
+
+        // 3. Active Navigation Highlight (mutate DOM only when section changes)
         let current = '';
-        const scrollPos = window.scrollY + 180;
-        const isBottom = (window.innerHeight + window.scrollY) >= (document.documentElement.scrollHeight - 80);
+        const scrollPos = scrollY + 180;
+        const isBottom = scrollY >= docScrollable - 80;
 
         if (isBottom) {
             current = 'contact';
-        } else if (window.scrollY < 120) {
+        } else if (scrollY < 120) {
             current = 'hero';
         } else {
-            sections.forEach(section => {
-                const top = section.offsetTop;
-                const height = section.offsetHeight;
-                if (scrollPos >= top && scrollPos < top + height) {
-                    current = section.getAttribute('id');
+            for (let i = 0; i < sectionMetrics.length; i++) {
+                const m = sectionMetrics[i];
+                if (scrollPos >= m.top && scrollPos < m.bottom) {
+                    current = m.id;
+                    break;
                 }
-            });
+            }
         }
 
-        if (current) {
-            navLinks.forEach(link => {
-                const href = link.getAttribute('href');
-                if (href === `#${current}`) {
-                    link.classList.add('active');
-                } else {
-                    link.classList.remove('active');
-                }
-            });
+        if (current && current !== lastActiveSection) {
+            lastActiveSection = current;
+            const targetHref = `#${current}`;
+            for (let i = 0; i < navLinks.length; i++) {
+                const link = navLinks[i];
+                link.classList.toggle('active', link.getAttribute('href') === targetHref);
+            }
         }
     }
 
     window.addEventListener('scroll', () => {
         if (!isTicking) {
-            requestAnimationFrame(() => {
-                updateActiveNav();
-                isTicking = false;
-            });
             isTicking = true;
+            requestAnimationFrame(onScrollFrame);
         }
     }, { passive: true });
 
-    // Trigger on initial page load
-    updateActiveNav();
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(refreshScrollMetrics, 150);
+    }, { passive: true });
+
+    window.addEventListener('load', refreshScrollMetrics, { once: true });
+    computeMetrics();
+    onScrollFrame();
 
     // Mobile drawer toggle
     if (mobileToggle && mobileDrawer) {
@@ -582,6 +775,8 @@ function initPortfolioFilters() {
                     card.style.display = 'none';
                 }
             });
+
+            requestAnimationFrame(refreshScrollMetrics);
         });
     });
 }
@@ -1165,14 +1360,19 @@ function initProjectModals() {
 
         if (data.comparison) {
             initComparisonSlider();
+        } else {
+            cleanupComparisonSlider();
         }
 
         modal.classList.add('active');
+        setCanvasPausedByOverlay(true);
         playTone(620, 'sine', 0.1, 0.08);
     }
 
     function closeModal() {
         modal.classList.remove('active');
+        cleanupComparisonSlider();
+        setCanvasPausedByOverlay(false);
     }
 
     // Delegated click handler for inspect buttons and modal interactions
@@ -1222,84 +1422,108 @@ function initProfileModal() {
     trigger.addEventListener('click', (e) => {
         e.preventDefault();
         profileModal.classList.add('active');
+        setCanvasPausedByOverlay(true);
         playTone(600, 'sine', 0.08, 0.08);
     });
 
+    const closeProfile = () => {
+        profileModal.classList.remove('active');
+        setCanvasPausedByOverlay(false);
+    };
+
     if (closeBtn) {
-        closeBtn.addEventListener('click', () => {
-            profileModal.classList.remove('active');
-        });
+        closeBtn.addEventListener('click', closeProfile);
     }
 
     profileModal.addEventListener('click', (e) => {
         if (e.target === profileModal) {
-            profileModal.classList.remove('active');
+            closeProfile();
         }
     });
 
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && profileModal.classList.contains('active')) {
-            profileModal.classList.remove('active');
+            closeProfile();
         }
     });
 }
 
 /* ==========================================================================
-   11. BEFORE/AFTER TEXTURE COMPARISON SLIDER
+   11. BEFORE/AFTER TEXTURE COMPARISON SLIDER (Leak-Free Listener Lifecycle)
    ========================================================================== */
+let comparisonSliderCleanup = null;
+
+function cleanupComparisonSlider() {
+    if (typeof comparisonSliderCleanup === 'function') {
+        comparisonSliderCleanup();
+        comparisonSliderCleanup = null;
+    }
+}
+
 function initComparisonSlider() {
+    cleanupComparisonSlider();
+
     const container = document.getElementById('texture-comparator');
     const overlay = document.getElementById('compare-overlay');
     const handle = document.getElementById('compare-handle');
     if (!container || !overlay || !handle) return;
 
     let isDragging = false;
+    let cachedRect = null;
+    const beforeImg = overlay.querySelector('.compare-img-before');
 
     function syncImageWidth() {
-        const beforeImg = overlay.querySelector('.compare-img-before');
         if (beforeImg) {
             beforeImg.style.width = `${container.clientWidth}px`;
         }
     }
 
     function updateSliderPosition(clientX) {
-        const rect = container.getBoundingClientRect();
+        const rect = cachedRect || container.getBoundingClientRect();
         let offsetX = clientX - rect.left;
         offsetX = Math.max(0, Math.min(offsetX, rect.width));
 
         const percentage = (offsetX / rect.width) * 100;
         overlay.style.width = `${percentage}%`;
         handle.style.left = `${percentage}%`;
-        syncImageWidth();
     }
 
     function onPointerDown(e) {
         isDragging = true;
-        const clientX = e.clientX || (e.touches && e.touches[0].clientX);
+        cachedRect = container.getBoundingClientRect();
+        syncImageWidth();
+        const clientX = e.clientX !== undefined ? e.clientX : (e.touches && e.touches[0].clientX);
         updateSliderPosition(clientX);
     }
 
     function onPointerMove(e) {
         if (!isDragging) return;
-        const clientX = e.clientX || (e.touches && e.touches[0].clientX);
+        const clientX = e.clientX !== undefined ? e.clientX : (e.touches && e.touches[0].clientX);
         updateSliderPosition(clientX);
     }
 
     function onPointerUp() {
         isDragging = false;
+        cachedRect = null;
     }
 
     container.addEventListener('mousedown', onPointerDown);
     container.addEventListener('touchstart', onPointerDown, { passive: true });
-
-    window.addEventListener('mousemove', onPointerMove);
+    window.addEventListener('mousemove', onPointerMove, { passive: true });
     window.addEventListener('touchmove', onPointerMove, { passive: true });
+    window.addEventListener('mouseup', onPointerUp, { passive: true });
+    window.addEventListener('touchend', onPointerUp, { passive: true });
+    window.addEventListener('resize', syncImageWidth, { passive: true });
 
-    window.addEventListener('mouseup', onPointerUp);
-    window.addEventListener('touchend', onPointerUp);
+    comparisonSliderCleanup = () => {
+        window.removeEventListener('mousemove', onPointerMove);
+        window.removeEventListener('touchmove', onPointerMove);
+        window.removeEventListener('mouseup', onPointerUp);
+        window.removeEventListener('touchend', onPointerUp);
+        window.removeEventListener('resize', syncImageWidth);
+    };
 
-    // Initial sync
-    setTimeout(syncImageWidth, 50);
+    requestAnimationFrame(syncImageWidth);
 }
 
 /* ==========================================================================
@@ -1353,17 +1577,15 @@ function initContactForm() {
    13. CUSTOM SCI-FI ARROW CURSOR (Zero-Lag 1:1 Hardware Response & Dynamic Aura)
    ========================================================================== */
 function initCustomCursor() {
-    // Only on devices with a true mouse pointer
     if (window.matchMedia('(hover: none)').matches) return;
 
     const cursor = document.getElementById('custom-cursor');
     if (!cursor) return;
 
     let isVisible = false;
+    let isHovering = false;
 
-    // Direct, immediate 1:1 hardware transform for instantaneous zero-lag tracking
     function updatePosition(e) {
-        // Offset -2px, -2px so the apex tip of the SVG arrow matches exact system pointer coordinates
         cursor.style.transform = `translate3d(${e.clientX - 2}px, ${e.clientY - 2}px, 0)`;
         if (!isVisible) {
             cursor.style.opacity = '1';
@@ -1371,29 +1593,22 @@ function initCustomCursor() {
         }
     }
 
-    // Pointer events in capture phase execute first with zero pipeline delay
+    // Single capture-phase pointermove listener (no duplicate mousemove)
     window.addEventListener('pointermove', updatePosition, { passive: true, capture: true });
-    window.addEventListener('mousemove', updatePosition, { passive: true, capture: true });
 
-    // Hover state on interactive elements (links, buttons, interactive cards)
     const interactiveSelectors = 'a, button, .btn, .filter-btn, .side-rail-social-btn, .gallery-thumb, .game-card, .discipline-card, .floating-chip, .nav-link, .vnav-rail-link, .vnav-link, .mobile-nav-link, .nav-avatar-btn, input, textarea, select, [role="button"]';
 
-    document.addEventListener('mouseover', (e) => {
-        if (e.target.closest(interactiveSelectors)) {
-            cursor.classList.add('is-hovering');
+    document.addEventListener('pointerover', (e) => {
+        const nextHover = Boolean(e.target.closest(interactiveSelectors));
+        if (nextHover !== isHovering) {
+            isHovering = nextHover;
+            cursor.classList.toggle('is-hovering', isHovering);
         }
     }, { passive: true });
 
-    document.addEventListener('mouseout', (e) => {
-        if (e.target.closest(interactiveSelectors)) {
-            cursor.classList.remove('is-hovering');
-        }
-    }, { passive: true });
+    document.addEventListener('pointerdown', () => cursor.classList.add('is-clicking'), { passive: true });
+    document.addEventListener('pointerup', () => cursor.classList.remove('is-clicking'), { passive: true });
 
-    document.addEventListener('mousedown', () => cursor.classList.add('is-clicking'), { passive: true });
-    document.addEventListener('mouseup',   () => cursor.classList.remove('is-clicking'), { passive: true });
-
-    // Window edge entry / exit handlers
     document.addEventListener('mouseleave', () => {
         cursor.style.opacity = '0';
         isVisible = false;
@@ -1405,25 +1620,9 @@ function initCustomCursor() {
 }
 
 /* ==========================================================================
-   14. SCROLL PROGRESS BAR
-   ========================================================================== */
-function initScrollProgress() {
-    const bar = document.getElementById('scroll-progress');
-    if (!bar) return;
-
-    window.addEventListener('scroll', () => {
-        const scrollTop    = window.scrollY || document.documentElement.scrollTop;
-        const docHeight    = document.documentElement.scrollHeight - window.innerHeight;
-        const scrollPercent = docHeight > 0 ? (scrollTop / docHeight) * 100 : 0;
-        bar.style.width = `${Math.min(scrollPercent, 100)}%`;
-    }, { passive: true });
-}
-
-/* ==========================================================================
-   15. INTERSECTION OBSERVER SCROLL REVEAL
+   14. INTERSECTION OBSERVER SCROLL REVEAL
    ========================================================================== */
 function initScrollReveal() {
-    // Mark all direct children of reveal-stagger grids as reveal elements
     document.querySelectorAll('.reveal-stagger > *').forEach(child => {
         if (!child.classList.contains('reveal')) {
             child.classList.add('reveal');
@@ -1441,50 +1640,31 @@ function initScrollReveal() {
             }
         });
     }, {
-        threshold: 0.12,
-        rootMargin: '0px 0px -60px 0px'
+        threshold: 0.1,
+        rootMargin: '0px 0px -40px 0px'
     });
 
     revealEls.forEach(el => observer.observe(el));
 }
 
 /* ==========================================================================
-   16. HERO SCROLL PARALLAX (Portrait depth + content lift)
+   15. OFFSCREEN ANIMATION PAUSER (Stops decorative GPU work out of view)
    ========================================================================== */
-function initHeroScrollParallax() {
-    const heroSection = document.getElementById('hero');
-    const portraitStage = document.getElementById('hero-portrait-stage');
-    const heroContent   = document.querySelector('.hero-content');
-    if (!heroSection || !portraitStage) return;
+function initOffscreenAnimationPauser() {
+    const targets = document.querySelectorAll('#hero, #experience');
+    if (!targets.length || !('IntersectionObserver' in window)) return;
 
-    let ticking = false;
+    const observer = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+            entry.target.classList.toggle('is-offscreen', !entry.isIntersecting);
+        });
+    }, { rootMargin: '120px 0px' });
 
-    window.addEventListener('scroll', () => {
-        if (!ticking) {
-            requestAnimationFrame(() => {
-                const scrollY   = window.scrollY;
-                const heroH     = heroSection.offsetHeight;
-                const progress  = Math.min(scrollY / heroH, 1); // 0 → 1 as hero scrolls away
-
-                // Portrait sinks deeper as we scroll
-                portraitStage.style.transform = `translateY(${progress * 60}px)`;
-                portraitStage.style.opacity   = `${1 - progress * 0.6}`;
-
-                // Content lifts and fades slightly
-                if (heroContent) {
-                    heroContent.style.transform = `translateY(${progress * -30}px)`;
-                    heroContent.style.opacity   = `${1 - progress * 0.4}`;
-                }
-
-                ticking = false;
-            });
-            ticking = true;
-        }
-    }, { passive: true });
+    targets.forEach(el => observer.observe(el));
 }
 
 /* ==========================================================================
-   17. MAGNETIC BUTTONS
+   16. MAGNETIC BUTTONS (rAF-Throttled + Cached Rects)
    ========================================================================== */
 function initMagneticButtons() {
     if (window.matchMedia('(hover: none)').matches) return;
@@ -1492,17 +1672,38 @@ function initMagneticButtons() {
     const magneticBtns = document.querySelectorAll('.btn-primary, .btn-amber, .nav-hire-btn, .btn-hire-cta');
 
     magneticBtns.forEach(btn => {
+        let rect = null;
+        let rafId = null;
+        let lastX = 0;
+        let lastY = 0;
+
+        btn.addEventListener('mouseenter', () => {
+            rect = btn.getBoundingClientRect();
+        }, { passive: true });
+
         btn.addEventListener('mousemove', (e) => {
-            const rect    = btn.getBoundingClientRect();
-            const centerX = rect.left + rect.width  / 2;
-            const centerY = rect.top  + rect.height / 2;
-            const dx = (e.clientX - centerX) * 0.28;
-            const dy = (e.clientY - centerY) * 0.28;
-            btn.style.transform = `translate(${dx}px, ${dy}px)`;
-        });
+            lastX = e.clientX;
+            lastY = e.clientY;
+            if (rafId !== null) return;
+
+            rafId = requestAnimationFrame(() => {
+                rafId = null;
+                if (!rect) rect = btn.getBoundingClientRect();
+                const centerX = rect.left + rect.width * 0.5;
+                const centerY = rect.top + rect.height * 0.5;
+                const dx = (lastX - centerX) * 0.28;
+                const dy = (lastY - centerY) * 0.28;
+                btn.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+            });
+        }, { passive: true });
 
         btn.addEventListener('mouseleave', () => {
+            if (rafId !== null) {
+                cancelAnimationFrame(rafId);
+                rafId = null;
+            }
+            rect = null;
             btn.style.transform = '';
-        });
+        }, { passive: true });
     });
 }
