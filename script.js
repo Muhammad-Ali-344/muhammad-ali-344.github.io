@@ -24,6 +24,9 @@ document.addEventListener('DOMContentLoaded', () => {
 // Shared performance hooks
 let refreshScrollMetrics = () => {};
 let setCanvasPausedByOverlay = () => {};
+let setCanvasPausedByScroll = () => {};
+let isActivelyScrolling = false;
+let isHeroInView = true;
 
 /* ==========================================================================
    1. AMBIENT CYBER PARTICLE CANVAS (Native 120/144Hz dt-Normalized, Half-Res)
@@ -113,9 +116,10 @@ function initBgCanvas() {
     let rafId = null;
     let isTabVisible = !document.hidden;
     let isPausedByOverlay = false;
+    let isPausedByScroll = false;
 
     function startLoop() {
-        if (rafId === null && isTabVisible && !isPausedByOverlay) {
+        if (rafId === null && isTabVisible && !isPausedByOverlay && !isPausedByScroll) {
             lastTime = 0;
             rafId = requestAnimationFrame(animate);
         }
@@ -134,6 +138,13 @@ function initBgCanvas() {
         else startLoop();
     };
 
+    setCanvasPausedByScroll = (paused) => {
+        if (isPausedByScroll === paused) return;
+        isPausedByScroll = paused;
+        if (paused) stopLoop();
+        else startLoop();
+    };
+
     document.addEventListener('visibilitychange', () => {
         isTabVisible = !document.hidden;
         if (isTabVisible) startLoop();
@@ -141,7 +152,7 @@ function initBgCanvas() {
     });
 
     function animate(now) {
-        if (!isTabVisible || isPausedByOverlay) {
+        if (!isTabVisible || isPausedByOverlay || isPausedByScroll) {
             rafId = null;
             return;
         }
@@ -420,6 +431,12 @@ function initHeroTyping() {
     let typingSpeed = 85;
 
     function typeLoop() {
+        // Skip DOM text mutations while scrolling or when hero is scrolled out of view
+        if (!isHeroInView || isActivelyScrolling || document.hidden) {
+            setTimeout(typeLoop, 300);
+            return;
+        }
+
         const currentText = roles[currentRoleIdx];
 
         if (!isDeleting) {
@@ -500,6 +517,7 @@ function initHeroPortraitParallax() {
     }, { passive: true });
 
     stage.addEventListener('mousemove', (e) => {
+        if (isActivelyScrolling) return;
         if (!stageRect) stageRect = stage.getBoundingClientRect();
         const centerX = stageRect.left + stageRect.width / 2;
         const centerY = stageRect.top + stageRect.height / 2;
@@ -544,6 +562,7 @@ function initSpotlightAndTilt() {
         let lastY = 0;
 
         card.addEventListener('mouseenter', () => {
+            if (isActivelyScrolling) return;
             rect = card.getBoundingClientRect();
             if (window.innerWidth > 992 && !isFlagship) {
                 card.classList.add('is-tilting');
@@ -551,6 +570,7 @@ function initSpotlightAndTilt() {
         }, { passive: true });
 
         card.addEventListener('mousemove', (e) => {
+            if (isActivelyScrolling) return;
             lastX = e.clientX;
             lastY = e.clientY;
             if (rafId !== null) return;
@@ -589,222 +609,79 @@ function initSpotlightAndTilt() {
 }
 
 /* ==========================================================================
-   6. UNIFIED 120Hz / 144Hz SMOOTH SCROLL ENGINE
-   Frame-rate independent exponential inertia (Lenis-style) + 0-lag UI sync
+   6. PURE GPU COMPOSITOR SCROLL ENGINE (Zero Wheel Hijack, IO Nav, CSS Bar)
+   Lets Chrome/Edge/Safari scroll 100% on GPU Compositor Thread at 120/144Hz
    ========================================================================== */
 function initScrollEngine() {
     const navbar = document.getElementById('navbar');
     const sections = Array.from(document.querySelectorAll('section[id]'));
     const navLinks = Array.from(document.querySelectorAll('.vnav-rail-link, .vnav-link, .mobile-nav-link'));
     const progressBar = document.getElementById('scroll-progress');
-    const heroSection = document.getElementById('hero');
-    const portraitStage = document.getElementById('hero-portrait-stage');
-    const heroContent = document.querySelector('.hero-content');
     const mobileToggle = document.getElementById('mobile-toggle');
     const mobileDrawer = document.getElementById('mobile-nav-drawer');
 
-    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
-    const enableSmoothWheel = !prefersReducedMotion && !isCoarsePointer;
-
-    let sectionMetrics = [];
-    let docScrollable = 1;
-    let heroHeight = 800;
     let lastActiveSection = '';
-    let heroWasPast = false;
     let scrollEndTimer = null;
 
-    // 120Hz / 144Hz Inertial Smooth Scroll State
-    let currentY = window.scrollY;
-    let targetY = window.scrollY;
-    let smoothRafId = null;
-    let lastSmoothTime = 0;
-    let isProgrammaticScroll = false;
-    let nativeScrollRafPending = false;
-    const WHEEL_DAMPING = 10.5;   // Crisp, buttery glide across 60/120/144/240Hz
-    const ANCHOR_DAMPING = 8.5;
-    let activeDamping = WHEEL_DAMPING;
-
-    function computeMetrics() {
-        sectionMetrics = sections.map(sec => ({
-            id: sec.id,
-            top: sec.offsetTop,
-            bottom: sec.offsetTop + sec.offsetHeight
-        }));
-        docScrollable = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
-        heroHeight = heroSection ? Math.max(heroSection.offsetHeight, 1) : 800;
-        targetY = Math.min(targetY, docScrollable);
-        currentY = Math.min(currentY, docScrollable);
+    function setActiveNav(sectionId) {
+        if (!sectionId || sectionId === lastActiveSection) return;
+        lastActiveSection = sectionId;
+        const targetHref = `#${sectionId}`;
+        for (let i = 0; i < navLinks.length; i++) {
+            const link = navLinks[i];
+            link.classList.toggle('active', link.getAttribute('href') === targetHref);
+        }
     }
 
-    function markScrolling() {
-        if (!document.body.classList.contains('is-scrolling')) {
-            document.body.classList.add('is-scrolling');
+    // 1. Active Nav via IntersectionObserver (0ms per scroll frame)
+    if ('IntersectionObserver' in window && sections.length) {
+        const navObserver = new IntersectionObserver((entries) => {
+            for (let i = 0; i < entries.length; i++) {
+                if (entries[i].isIntersecting) {
+                    setActiveNav(entries[i].target.id);
+                }
+            }
+        }, {
+            rootMargin: '-35% 0px -55% 0px',
+            threshold: 0
+        });
+        sections.forEach(sec => navObserver.observe(sec));
+    }
+
+    // 2. Fallback JS Scroll Progress ONLY if browser lacks GPU CSS scroll-timeline
+    const supportsScrollTimeline = typeof CSS !== 'undefined' && CSS.supports && CSS.supports('animation-timeline', 'scroll()');
+    let fallbackDocScrollable = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
+    let fallbackTicking = false;
+
+    refreshScrollMetrics = () => {
+        if (!supportsScrollTimeline) {
+            fallbackDocScrollable = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
+        }
+    };
+
+    // 3. Single ultra-light passive scroll listener (only pauses canvas/tilt during scroll)
+    window.addEventListener('scroll', () => {
+        if (!isActivelyScrolling) {
+            isActivelyScrolling = true;
+            setCanvasPausedByScroll(true);
         }
         clearTimeout(scrollEndTimer);
         scrollEndTimer = setTimeout(() => {
-            document.body.classList.remove('is-scrolling');
-        }, 110);
-    }
+            isActivelyScrolling = false;
+            setCanvasPausedByScroll(false);
+        }, 160);
 
-    function syncScrollVisuals(scrollY) {
-        // 1. GPU-only Scroll Progress Bar (scaleX)
-        if (progressBar) {
-            const ratio = Math.min(Math.max(scrollY / docScrollable, 0), 1);
-            progressBar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+        if (!supportsScrollTimeline && progressBar && !fallbackTicking) {
+            fallbackTicking = true;
+            requestAnimationFrame(() => {
+                fallbackTicking = false;
+                const ratio = Math.min(Math.max(window.scrollY / fallbackDocScrollable, 0), 1);
+                progressBar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+            });
         }
+    }, { passive: true });
 
-        // 2. Hero Scroll Parallax (only while hero is in/near viewport)
-        if (portraitStage) {
-            if (scrollY <= heroHeight + 80) {
-                heroWasPast = false;
-                const progress = Math.min(Math.max(scrollY / heroHeight, 0), 1);
-                portraitStage.style.transform = `translate3d(0, ${(progress * 60).toFixed(2)}px, 0)`;
-                portraitStage.style.opacity = `${(1 - progress * 0.6).toFixed(3)}`;
-                if (heroContent) {
-                    heroContent.style.transform = `translate3d(0, ${(progress * -30).toFixed(2)}px, 0)`;
-                    heroContent.style.opacity = `${(1 - progress * 0.4).toFixed(3)}`;
-                }
-            } else if (!heroWasPast) {
-                heroWasPast = true;
-                portraitStage.style.transform = 'translate3d(0, 60px, 0)';
-                portraitStage.style.opacity = '0.4';
-                if (heroContent) {
-                    heroContent.style.transform = 'translate3d(0, -30px, 0)';
-                    heroContent.style.opacity = '0.6';
-                }
-            }
-        }
-
-        // 3. Active Navigation Highlight (mutate DOM only when section changes)
-        let current = '';
-        const scrollPos = scrollY + 180;
-        const isBottom = scrollY >= docScrollable - 80;
-
-        if (isBottom) {
-            current = 'contact';
-        } else if (scrollY < 120) {
-            current = 'hero';
-        } else {
-            for (let i = 0; i < sectionMetrics.length; i++) {
-                const m = sectionMetrics[i];
-                if (scrollPos >= m.top && scrollPos < m.bottom) {
-                    current = m.id;
-                    break;
-                }
-            }
-        }
-
-        if (current && current !== lastActiveSection) {
-            lastActiveSection = current;
-            const targetHref = `#${current}`;
-            for (let i = 0; i < navLinks.length; i++) {
-                const link = navLinks[i];
-                link.classList.toggle('active', link.getAttribute('href') === targetHref);
-            }
-        }
-    }
-
-    function stopSmoothScroll() {
-        if (smoothRafId !== null) {
-            cancelAnimationFrame(smoothRafId);
-            smoothRafId = null;
-        }
-        lastSmoothTime = 0;
-        isProgrammaticScroll = false;
-    }
-
-    function smoothScrollTick(now) {
-        const dt = lastSmoothTime ? Math.min((now - lastSmoothTime) / 1000, 0.05) : (1 / 120);
-        lastSmoothTime = now;
-
-        const diff = targetY - currentY;
-        if (Math.abs(diff) < 0.35) {
-            currentY = targetY;
-            isProgrammaticScroll = true;
-            window.scrollTo(0, currentY);
-            syncScrollVisuals(currentY);
-            smoothRafId = null;
-            lastSmoothTime = 0;
-            requestAnimationFrame(() => { isProgrammaticScroll = false; });
-            return;
-        }
-
-        const ease = 1 - Math.exp(-activeDamping * dt);
-        currentY += diff * ease;
-
-        isProgrammaticScroll = true;
-        window.scrollTo(0, currentY);
-        syncScrollVisuals(currentY);
-        smoothRafId = requestAnimationFrame(smoothScrollTick);
-    }
-
-    function startSmoothScroll(damping = WHEEL_DAMPING) {
-        activeDamping = damping;
-        markScrolling();
-        if (smoothRafId === null) {
-            currentY = window.scrollY;
-            lastSmoothTime = 0;
-            smoothRafId = requestAnimationFrame(smoothScrollTick);
-        }
-    }
-
-    const modals = Array.from(document.querySelectorAll('.modal-backdrop'));
-
-    function isAnyModalOpen() {
-        for (let i = 0; i < modals.length; i++) {
-            if (modals[i].classList.contains('active')) return true;
-        }
-        return false;
-    }
-
-    if (enableSmoothWheel) {
-        window.addEventListener('wheel', (e) => {
-            if (e.ctrlKey || e.metaKey || e.defaultPrevented) return;
-            if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-            if (isAnyModalOpen()) return;
-            if (e.target && e.target.closest && e.target.closest('textarea, select, .modal-content')) return;
-
-            e.preventDefault();
-
-            let delta = e.deltaY;
-            if (e.deltaMode === 1) delta *= 32;
-            else if (e.deltaMode === 2) delta *= window.innerHeight;
-
-            // Clamp huge spikes and scale slightly for crisp 120/144Hz feel
-            delta = Math.max(-360, Math.min(360, delta)) * 1.08;
-
-            if (smoothRafId === null) {
-                currentY = window.scrollY;
-                targetY = currentY;
-            }
-            targetY = Math.max(0, Math.min(targetY + delta, docScrollable));
-            startSmoothScroll(WHEEL_DAMPING);
-        }, { passive: false });
-
-        // Cancel wheel inertia immediately on native keyboard/scrollbar/touch interactions
-        window.addEventListener('keydown', (e) => {
-            const keys = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
-            if (keys.includes(e.key)) {
-                stopSmoothScroll();
-                currentY = targetY = window.scrollY;
-            }
-        }, { passive: true });
-
-        window.addEventListener('mousedown', (e) => {
-            if (e.clientX >= document.documentElement.clientWidth) {
-                stopSmoothScroll();
-                currentY = targetY = window.scrollY;
-            }
-        }, { passive: true });
-
-        window.addEventListener('touchstart', () => {
-            stopSmoothScroll();
-            currentY = targetY = window.scrollY;
-        }, { passive: true });
-    }
-
-    // Smooth anchor navigation via same 120/144Hz engine
+    // 4. Native GPU-composited smooth scroll ONLY on explicit #anchor clicks
     document.addEventListener('click', (e) => {
         const anchor = e.target.closest('a[href^="#"]');
         if (!anchor) return;
@@ -814,60 +691,17 @@ function initScrollEngine() {
         if (!targetEl) return;
 
         e.preventDefault();
-        computeMetrics();
-        const destY = Math.max(0, Math.min(targetEl.offsetTop, docScrollable));
-
-        if (!enableSmoothWheel) {
-            window.scrollTo(0, destY);
-            syncScrollVisuals(destY);
-            return;
-        }
-        currentY = window.scrollY;
-        targetY = destY;
-        startSmoothScroll(ANCHOR_DAMPING);
+        const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        targetEl.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth', block: 'start' });
     });
 
-    // Sync native scrolls (scrollbar drag, touch, keyboard)
-    window.addEventListener('scroll', () => {
-        if (isProgrammaticScroll) return;
-        markScrolling();
-        currentY = targetY = window.scrollY;
-        if (!nativeScrollRafPending) {
-            nativeScrollRafPending = true;
-            requestAnimationFrame(() => {
-                nativeScrollRafPending = false;
-                syncScrollVisuals(window.scrollY);
-            });
-        }
-    }, { passive: true });
-
-    refreshScrollMetrics = () => {
-        computeMetrics();
-        syncScrollVisuals(window.scrollY);
-    };
-
-    let resizeTimer = null;
-    window.addEventListener('resize', () => {
-        clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(refreshScrollMetrics, 150);
-    }, { passive: true });
-
-    if ('ResizeObserver' in window) {
-        let roPending = false;
-        const bodyRO = new ResizeObserver(() => {
-            if (roPending) return;
-            roPending = true;
-            requestAnimationFrame(() => {
-                roPending = false;
-                computeMetrics();
-            });
-        });
-        bodyRO.observe(document.body);
+    if (!supportsScrollTimeline) {
+        let resizeTimer = null;
+        window.addEventListener('resize', () => {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(refreshScrollMetrics, 150);
+        }, { passive: true });
     }
-
-    window.addEventListener('load', refreshScrollMetrics, { once: true });
-    computeMetrics();
-    syncScrollVisuals(window.scrollY);
 
     // Mobile drawer toggle
     if (mobileToggle && mobileDrawer) {
@@ -1813,6 +1647,9 @@ function initOffscreenAnimationPauser() {
     const observer = new IntersectionObserver((entries) => {
         entries.forEach(entry => {
             entry.target.classList.toggle('is-offscreen', !entry.isIntersecting);
+            if (entry.target.id === 'hero') {
+                isHeroInView = entry.isIntersecting;
+            }
         });
     }, { rootMargin: '120px 0px' });
 
