@@ -26,7 +26,7 @@ let refreshScrollMetrics = () => {};
 let setCanvasPausedByOverlay = () => {};
 
 /* ==========================================================================
-   1. AMBIENT CYBER PARTICLE CANVAS (Optimized 30fps Throttled Void Mesh)
+   1. AMBIENT CYBER PARTICLE CANVAS (Native 120/144Hz dt-Normalized, Half-Res)
    ========================================================================== */
 function initBgCanvas() {
     const canvas = document.getElementById('bg-canvas');
@@ -37,8 +37,9 @@ function initBgCanvas() {
     }
 
     const ctx = canvas.getContext('2d', { alpha: true });
-    let width = canvas.width = window.innerWidth;
-    let height = canvas.height = window.innerHeight;
+    const SCALE = 0.65; // Cuts full-screen canvas GPU upload by 58% while staying crisp
+    let width = canvas.width = Math.max(1, Math.round(window.innerWidth * SCALE));
+    let height = canvas.height = Math.max(1, Math.round(window.innerHeight * SCALE));
 
     let isLightTheme = document.documentElement.getAttribute('data-theme') === 'light';
     const themeObserver = new MutationObserver(() => {
@@ -50,18 +51,19 @@ function initBgCanvas() {
     window.addEventListener('resize', () => {
         clearTimeout(resizeTimer);
         resizeTimer = setTimeout(() => {
-            width = canvas.width = window.innerWidth;
-            height = canvas.height = window.innerHeight;
+            width = canvas.width = Math.max(1, Math.round(window.innerWidth * SCALE));
+            height = canvas.height = Math.max(1, Math.round(window.innerHeight * SCALE));
         }, 150);
     }, { passive: true });
 
-    const particleCount = Math.min(Math.floor(width / 36), 34);
+    const particleCount = Math.min(Math.floor(window.innerWidth / 52), 26);
     const particles = [];
-    const mouse = { x: null, y: null, radiusSq: 160 * 160, radius: 160 };
+    const mouseRadius = 150 * SCALE;
+    const mouse = { x: null, y: null, radiusSq: mouseRadius * mouseRadius, radius: mouseRadius };
 
     window.addEventListener('pointermove', (e) => {
-        mouse.x = e.clientX;
-        mouse.y = e.clientY;
+        mouse.x = e.clientX * SCALE;
+        mouse.y = e.clientY * SCALE;
     }, { passive: true });
 
     class CyberParticle {
@@ -72,29 +74,20 @@ function initBgCanvas() {
         reset() {
             this.x = Math.random() * width;
             this.y = Math.random() * height;
-            this.radius = Math.random() * 1.8 + 1;
-            // Tuned for 30fps cadence (equivalent speed to 60fps 0.4/0.35)
-            this.vx = (Math.random() - 0.5) * 0.7;
-            this.vy = -(Math.random() * 0.6 + 0.18);
-            this.alpha = Math.random() * 0.35 + 0.1;
-            this.maxAlpha = this.alpha;
-            this.pulse = Math.random() * 0.025 + 0.008;
-            this.pulseDir = 1;
+            this.radius = (Math.random() * 1.6 + 0.9) * SCALE;
+            // Pixels per second (frame-rate independent for 60/120/144/240Hz)
+            this.vx = (Math.random() - 0.5) * 18 * SCALE;
+            this.vy = -(Math.random() * 16 + 5) * SCALE;
             this.isCyan = Math.random() > 0.3;
         }
 
-        update() {
-            this.x += this.vx;
-            this.y += this.vy;
+        update(dt) {
+            this.x += this.vx * dt;
+            this.y += this.vy * dt;
 
-            this.alpha += this.pulse * this.pulseDir;
-            if (this.alpha >= this.maxAlpha || this.alpha <= 0.05) {
-                this.pulseDir *= -1;
-            }
-
-            if (this.y < -10) this.y = height + 10;
-            if (this.x < -10) this.x = width + 10;
-            if (this.x > width + 10) this.x = -10;
+            if (this.y < -8) this.y = height + 8;
+            if (this.x < -8) this.x = width + 8;
+            if (this.x > width + 8) this.x = -8;
 
             if (mouse.x !== null) {
                 const dx = mouse.x - this.x;
@@ -102,7 +95,7 @@ function initBgCanvas() {
                 const distSq = dx * dx + dy * dy;
                 if (distSq > 0.01 && distSq < mouse.radiusSq) {
                     const dist = Math.sqrt(distSq);
-                    const force = ((mouse.radius - dist) / mouse.radius) * 2.2 / dist;
+                    const force = ((mouse.radius - dist) / mouse.radius) * (75 * SCALE * dt) / dist;
                     this.x -= dx * force;
                     this.y -= dy * force;
                 }
@@ -114,17 +107,16 @@ function initBgCanvas() {
         particles.push(new CyberParticle());
     }
 
-    const CONNECT_DIST = 110;
+    const CONNECT_DIST = 115 * SCALE;
     const CONNECT_DIST_SQ = CONNECT_DIST * CONNECT_DIST;
-    const FRAME_INTERVAL = 1000 / 30; // Smooth 30fps saves 50% CPU/GPU canvas work
-    let lastFrameTime = 0;
+    let lastTime = 0;
     let rafId = null;
     let isTabVisible = !document.hidden;
     let isPausedByOverlay = false;
 
     function startLoop() {
         if (rafId === null && isTabVisible && !isPausedByOverlay) {
-            lastFrameTime = 0;
+            lastTime = 0;
             rafId = requestAnimationFrame(animate);
         }
     }
@@ -155,8 +147,8 @@ function initBgCanvas() {
         }
         rafId = requestAnimationFrame(animate);
 
-        if (now - lastFrameTime < FRAME_INTERVAL) return;
-        lastFrameTime = now;
+        const dt = lastTime ? Math.min((now - lastTime) / 1000, 0.05) : 0.016;
+        lastTime = now;
 
         ctx.clearRect(0, 0, width, height);
 
@@ -164,14 +156,13 @@ function initBgCanvas() {
         const amberRgb = isLightTheme ? '217, 119, 6' : '255, 183, 3';
         const lineBaseAlpha = isLightTheme ? 0.1 : 0.07;
 
-        // Update particles and draw connectors in one clean stroke path
         ctx.lineWidth = 0.6;
         ctx.strokeStyle = `rgba(${cyanRgb}, ${lineBaseAlpha})`;
         ctx.beginPath();
 
         for (let i = 0; i < particleCount; i++) {
             const p = particles[i];
-            p.update();
+            p.update(dt);
 
             for (let j = i + 1; j < particleCount; j++) {
                 const q = particles[j];
@@ -185,8 +176,7 @@ function initBgCanvas() {
         }
         ctx.stroke();
 
-        // Batch particles into two fills (cyan & amber) instead of N separate fill() calls
-        ctx.fillStyle = `rgba(${cyanRgb}, ${isLightTheme ? 0.35 : 0.28})`;
+        ctx.fillStyle = `rgba(${cyanRgb}, ${isLightTheme ? 0.36 : 0.3})`;
         ctx.beginPath();
         for (let i = 0; i < particleCount; i++) {
             const p = particles[i];
@@ -196,7 +186,7 @@ function initBgCanvas() {
         }
         ctx.fill();
 
-        ctx.fillStyle = `rgba(${amberRgb}, ${isLightTheme ? 0.35 : 0.28})`;
+        ctx.fillStyle = `rgba(${amberRgb}, ${isLightTheme ? 0.36 : 0.3})`;
         ctx.beginPath();
         for (let i = 0; i < particleCount; i++) {
             const p = particles[i];
@@ -599,8 +589,8 @@ function initSpotlightAndTilt() {
 }
 
 /* ==========================================================================
-   6. UNIFIED SCROLL ENGINE (Active Nav, Progress Bar, Hero Parallax, Drawer)
-   Zero forced layout reflows during scroll — cached metrics + single rAF
+   6. UNIFIED 120Hz / 144Hz SMOOTH SCROLL ENGINE
+   Frame-rate independent exponential inertia (Lenis-style) + 0-lag UI sync
    ========================================================================== */
 function initScrollEngine() {
     const navbar = document.getElementById('navbar');
@@ -613,12 +603,27 @@ function initScrollEngine() {
     const mobileToggle = document.getElementById('mobile-toggle');
     const mobileDrawer = document.getElementById('mobile-nav-drawer');
 
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
+    const enableSmoothWheel = !prefersReducedMotion && !isCoarsePointer;
+
     let sectionMetrics = [];
     let docScrollable = 1;
     let heroHeight = 800;
     let lastActiveSection = '';
     let heroWasPast = false;
-    let isTicking = false;
+    let scrollEndTimer = null;
+
+    // 120Hz / 144Hz Inertial Smooth Scroll State
+    let currentY = window.scrollY;
+    let targetY = window.scrollY;
+    let smoothRafId = null;
+    let lastSmoothTime = 0;
+    let isProgrammaticScroll = false;
+    let nativeScrollRafPending = false;
+    const WHEEL_DAMPING = 10.5;   // Crisp, buttery glide across 60/120/144/240Hz
+    const ANCHOR_DAMPING = 8.5;
+    let activeDamping = WHEEL_DAMPING;
 
     function computeMetrics() {
         sectionMetrics = sections.map(sec => ({
@@ -628,17 +633,21 @@ function initScrollEngine() {
         }));
         docScrollable = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
         heroHeight = heroSection ? Math.max(heroSection.offsetHeight, 1) : 800;
+        targetY = Math.min(targetY, docScrollable);
+        currentY = Math.min(currentY, docScrollable);
     }
 
-    refreshScrollMetrics = () => {
-        computeMetrics();
-        onScrollFrame();
-    };
+    function markScrolling() {
+        if (!document.body.classList.contains('is-scrolling')) {
+            document.body.classList.add('is-scrolling');
+        }
+        clearTimeout(scrollEndTimer);
+        scrollEndTimer = setTimeout(() => {
+            document.body.classList.remove('is-scrolling');
+        }, 110);
+    }
 
-    function onScrollFrame() {
-        isTicking = false;
-        const scrollY = window.scrollY;
-
+    function syncScrollVisuals(scrollY) {
         // 1. GPU-only Scroll Progress Bar (scaleX)
         if (progressBar) {
             const ratio = Math.min(Math.max(scrollY / docScrollable, 0), 1);
@@ -649,11 +658,11 @@ function initScrollEngine() {
         if (portraitStage) {
             if (scrollY <= heroHeight + 80) {
                 heroWasPast = false;
-                const progress = Math.min(scrollY / heroHeight, 1);
-                portraitStage.style.transform = `translate3d(0, ${(progress * 60).toFixed(1)}px, 0)`;
+                const progress = Math.min(Math.max(scrollY / heroHeight, 0), 1);
+                portraitStage.style.transform = `translate3d(0, ${(progress * 60).toFixed(2)}px, 0)`;
                 portraitStage.style.opacity = `${(1 - progress * 0.6).toFixed(3)}`;
                 if (heroContent) {
-                    heroContent.style.transform = `translate3d(0, ${(progress * -30).toFixed(1)}px, 0)`;
+                    heroContent.style.transform = `translate3d(0, ${(progress * -30).toFixed(2)}px, 0)`;
                     heroContent.style.opacity = `${(1 - progress * 0.4).toFixed(3)}`;
                 }
             } else if (!heroWasPast) {
@@ -696,12 +705,146 @@ function initScrollEngine() {
         }
     }
 
+    function stopSmoothScroll() {
+        if (smoothRafId !== null) {
+            cancelAnimationFrame(smoothRafId);
+            smoothRafId = null;
+        }
+        lastSmoothTime = 0;
+        isProgrammaticScroll = false;
+    }
+
+    function smoothScrollTick(now) {
+        const dt = lastSmoothTime ? Math.min((now - lastSmoothTime) / 1000, 0.05) : (1 / 120);
+        lastSmoothTime = now;
+
+        const diff = targetY - currentY;
+        if (Math.abs(diff) < 0.35) {
+            currentY = targetY;
+            isProgrammaticScroll = true;
+            window.scrollTo(0, currentY);
+            syncScrollVisuals(currentY);
+            smoothRafId = null;
+            lastSmoothTime = 0;
+            requestAnimationFrame(() => { isProgrammaticScroll = false; });
+            return;
+        }
+
+        const ease = 1 - Math.exp(-activeDamping * dt);
+        currentY += diff * ease;
+
+        isProgrammaticScroll = true;
+        window.scrollTo(0, currentY);
+        syncScrollVisuals(currentY);
+        smoothRafId = requestAnimationFrame(smoothScrollTick);
+    }
+
+    function startSmoothScroll(damping = WHEEL_DAMPING) {
+        activeDamping = damping;
+        markScrolling();
+        if (smoothRafId === null) {
+            currentY = window.scrollY;
+            lastSmoothTime = 0;
+            smoothRafId = requestAnimationFrame(smoothScrollTick);
+        }
+    }
+
+    const modals = Array.from(document.querySelectorAll('.modal-backdrop'));
+
+    function isAnyModalOpen() {
+        for (let i = 0; i < modals.length; i++) {
+            if (modals[i].classList.contains('active')) return true;
+        }
+        return false;
+    }
+
+    if (enableSmoothWheel) {
+        window.addEventListener('wheel', (e) => {
+            if (e.ctrlKey || e.metaKey || e.defaultPrevented) return;
+            if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+            if (isAnyModalOpen()) return;
+            if (e.target && e.target.closest && e.target.closest('textarea, select, .modal-content')) return;
+
+            e.preventDefault();
+
+            let delta = e.deltaY;
+            if (e.deltaMode === 1) delta *= 32;
+            else if (e.deltaMode === 2) delta *= window.innerHeight;
+
+            // Clamp huge spikes and scale slightly for crisp 120/144Hz feel
+            delta = Math.max(-360, Math.min(360, delta)) * 1.08;
+
+            if (smoothRafId === null) {
+                currentY = window.scrollY;
+                targetY = currentY;
+            }
+            targetY = Math.max(0, Math.min(targetY + delta, docScrollable));
+            startSmoothScroll(WHEEL_DAMPING);
+        }, { passive: false });
+
+        // Cancel wheel inertia immediately on native keyboard/scrollbar/touch interactions
+        window.addEventListener('keydown', (e) => {
+            const keys = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
+            if (keys.includes(e.key)) {
+                stopSmoothScroll();
+                currentY = targetY = window.scrollY;
+            }
+        }, { passive: true });
+
+        window.addEventListener('mousedown', (e) => {
+            if (e.clientX >= document.documentElement.clientWidth) {
+                stopSmoothScroll();
+                currentY = targetY = window.scrollY;
+            }
+        }, { passive: true });
+
+        window.addEventListener('touchstart', () => {
+            stopSmoothScroll();
+            currentY = targetY = window.scrollY;
+        }, { passive: true });
+    }
+
+    // Smooth anchor navigation via same 120/144Hz engine
+    document.addEventListener('click', (e) => {
+        const anchor = e.target.closest('a[href^="#"]');
+        if (!anchor) return;
+        const hash = anchor.getAttribute('href');
+        if (!hash || hash === '#') return;
+        const targetEl = document.querySelector(hash);
+        if (!targetEl) return;
+
+        e.preventDefault();
+        computeMetrics();
+        const destY = Math.max(0, Math.min(targetEl.offsetTop, docScrollable));
+
+        if (!enableSmoothWheel) {
+            window.scrollTo(0, destY);
+            syncScrollVisuals(destY);
+            return;
+        }
+        currentY = window.scrollY;
+        targetY = destY;
+        startSmoothScroll(ANCHOR_DAMPING);
+    });
+
+    // Sync native scrolls (scrollbar drag, touch, keyboard)
     window.addEventListener('scroll', () => {
-        if (!isTicking) {
-            isTicking = true;
-            requestAnimationFrame(onScrollFrame);
+        if (isProgrammaticScroll) return;
+        markScrolling();
+        currentY = targetY = window.scrollY;
+        if (!nativeScrollRafPending) {
+            nativeScrollRafPending = true;
+            requestAnimationFrame(() => {
+                nativeScrollRafPending = false;
+                syncScrollVisuals(window.scrollY);
+            });
         }
     }, { passive: true });
+
+    refreshScrollMetrics = () => {
+        computeMetrics();
+        syncScrollVisuals(window.scrollY);
+    };
 
     let resizeTimer = null;
     window.addEventListener('resize', () => {
@@ -709,9 +852,22 @@ function initScrollEngine() {
         resizeTimer = setTimeout(refreshScrollMetrics, 150);
     }, { passive: true });
 
+    if ('ResizeObserver' in window) {
+        let roPending = false;
+        const bodyRO = new ResizeObserver(() => {
+            if (roPending) return;
+            roPending = true;
+            requestAnimationFrame(() => {
+                roPending = false;
+                computeMetrics();
+            });
+        });
+        bodyRO.observe(document.body);
+    }
+
     window.addEventListener('load', refreshScrollMetrics, { once: true });
     computeMetrics();
-    onScrollFrame();
+    syncScrollVisuals(window.scrollY);
 
     // Mobile drawer toggle
     if (mobileToggle && mobileDrawer) {
@@ -1640,8 +1796,8 @@ function initScrollReveal() {
             }
         });
     }, {
-        threshold: 0.1,
-        rootMargin: '0px 0px -40px 0px'
+        threshold: 0.04,
+        rootMargin: '0px 0px 80px 0px'
     });
 
     revealEls.forEach(el => observer.observe(el));

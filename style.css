@@ -481,9 +481,13 @@ html.theme-transitioning body {
 }
 
 html {
-  scroll-behavior: smooth;
   font-size: 16px;
   background-color: var(--bg-void);
+}
+
+/* Disable hover hit-testing inside main content while actively scrolling for 120/144Hz zero-jank scroll */
+body.is-scrolling main {
+  pointer-events: none;
 }
 
 body {
@@ -509,7 +513,7 @@ body {
   body { cursor: auto; }
 }
 
-/* Background Particle / Mesh Canvas */
+/* Background Particle / Mesh Canvas (own GPU compositor layer) */
 #bg-canvas {
   position: fixed;
   top: 0;
@@ -518,9 +522,11 @@ body {
   height: 100vh;
   z-index: -2;
   pointer-events: none;
+  transform: translate3d(0, 0, 0);
+  contain: strict;
 }
 
-/* Ambient Deep Lighting Gradients */
+/* Ambient Deep Lighting Gradients (own GPU compositor layer) */
 .ambient-glow-mesh {
   position: fixed;
   top: 0;
@@ -529,6 +535,8 @@ body {
   height: 100vh;
   z-index: -1;
   pointer-events: none;
+  transform: translate3d(0, 0, 0);
+  contain: strict;
   background: 
     radial-gradient(circle at 15% 20%, rgba(0, 240, 255, 0.05) 0%, transparent 45%),
     radial-gradient(circle at 85% 60%, rgba(168, 85, 247, 0.05) 0%, transparent 45%),
@@ -588,7 +596,7 @@ h1, h2, h3, h4, h5 {
   background: var(--bg-card);
   border: 1px solid var(--border-glass);
   border-radius: var(--radius-md);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32);
   transition: border-color var(--transition-normal), box-shadow var(--transition-normal), transform var(--transition-normal);
   position: relative;
   overflow: hidden;
@@ -823,18 +831,17 @@ h1, h2, h3, h4, h5 {
   pointer-events: none;
 }
 
-/* Base styling for top floating islands */
+/* Base styling for top floating islands (no fixed backdrop-filter readback stall) */
 .nav-island {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  background: rgba(8, 12, 18, 0.86);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(8, 12, 18, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 9999px;
-  box-shadow: 0 14px 34px -8px rgba(0, 0, 0, 0.65), 0 0 1px rgba(0, 240, 255, 0.12);
+  box-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.6), 0 0 1px rgba(0, 240, 255, 0.14);
   transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  transform: translate3d(0, 0, 0);
 }
 
 /* TOP LEFT ISLAND: Personal Brand & Avatar */
@@ -1160,16 +1167,14 @@ h1, h2, h3, h4, h5 {
   position: fixed;
   left: 1.8rem;
   top: 50%;
-  transform: translateY(-50%);
+  transform: translate3d(0, -50%, 0);
   z-index: 90;
   pointer-events: auto;
   width: 50px;
-  background: rgba(9, 13, 21, 0.86);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(9, 13, 21, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 25px;
-  box-shadow: 0 12px 36px -8px rgba(0, 0, 0, 0.75), 0 0 16px -4px rgba(0, 240, 255, 0.08);
+  box-shadow: 0 10px 28px -6px rgba(0, 0, 0, 0.7), 0 0 12px -4px rgba(0, 240, 255, 0.1);
   padding: 0.85rem 0.35rem;
   display: flex;
   flex-direction: column;
@@ -1477,6 +1482,7 @@ h1, h2, h3, h4, h5 {
   display: flex;
   flex-direction: column;
   gap: 1.4rem;
+  will-change: transform, opacity;
 }
 
 .hero-status-pill {
@@ -1668,6 +1674,7 @@ h1, h2, h3, h4, h5 {
   justify-content: center;
   min-height: 640px;
   perspective: 1200px;
+  will-change: transform, opacity;
 }
 
 /* Portal ring & halo removed — portrait image has its own background */
@@ -2126,7 +2133,7 @@ h1, h2, h3, h4, h5 {
   border: 1px solid var(--border-glass);
   border-radius: var(--radius-xl);
   overflow: hidden;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
   contain: layout style paint;
   transition: border-color var(--transition-normal), box-shadow var(--transition-normal);
 }
@@ -2301,7 +2308,8 @@ h1, h2, h3, h4, h5 {
   flex-direction: column;
   overflow: hidden;
   transition: transform var(--transition-normal), border-color var(--transition-normal), opacity var(--transition-normal);
-  transform-style: preserve-3d;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
 }
 
 .game-card.is-hidden {
@@ -3307,52 +3315,46 @@ h1, h2, h3, h4, h5 {
 }
 
 /* ==========================================================================
-   13. SCROLL REVEAL ANIMATIONS
+   13. SCROLL REVEAL ANIMATIONS (Snappy 120/144Hz GPU-Only Glide)
    ========================================================================== */
 .reveal {
   opacity: 0;
-  transform: translateY(40px);
-  transition: opacity 0.7s cubic-bezier(0.4, 0, 0.2, 1), transform 0.7s cubic-bezier(0.4, 0, 0.2, 1);
+  transform: translate3d(0, 28px, 0);
+  transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1), transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .reveal.reveal-left {
-  transform: translateX(-40px);
+  transform: translate3d(-32px, 0, 0);
 }
 
 .reveal.reveal-right {
-  transform: translateX(40px);
+  transform: translate3d(32px, 0, 0);
 }
 
 .reveal.reveal-scale {
-  transform: scale(0.9) translateY(20px);
+  transform: scale(0.95) translate3d(0, 16px, 0);
 }
 
 .reveal.is-visible {
   opacity: 1;
-  transform: translateY(0) translateX(0) scale(1);
+  transform: translate3d(0, 0, 0) scale(1);
 }
 
-/* Staggered delays for grid children */
+/* Compact staggered delays so fast 120Hz scrolling never waits on blank cards */
 .reveal-stagger > *:nth-child(1) { transition-delay: 0ms; }
-.reveal-stagger > *:nth-child(2) { transition-delay: 80ms; }
-.reveal-stagger > *:nth-child(3) { transition-delay: 160ms; }
-.reveal-stagger > *:nth-child(4) { transition-delay: 240ms; }
-.reveal-stagger > *:nth-child(5) { transition-delay: 320ms; }
-.reveal-stagger > *:nth-child(6) { transition-delay: 400ms; }
-.reveal-stagger > *:nth-child(7) { transition-delay: 480ms; }
-.reveal-stagger > *:nth-child(8) { transition-delay: 560ms; }
-.reveal-stagger > *:nth-child(9) { transition-delay: 640ms; }
-.reveal-stagger > *:nth-child(10) { transition-delay: 720ms; }
-.reveal-stagger > *:nth-child(11) { transition-delay: 800ms; }
-.reveal-stagger > *:nth-child(12) { transition-delay: 880ms; }
-.reveal-stagger > *:nth-child(n+13) { transition-delay: 960ms; }
+.reveal-stagger > *:nth-child(2) { transition-delay: 40ms; }
+.reveal-stagger > *:nth-child(3) { transition-delay: 80ms; }
+.reveal-stagger > *:nth-child(4) { transition-delay: 120ms; }
+.reveal-stagger > *:nth-child(5) { transition-delay: 160ms; }
+.reveal-stagger > *:nth-child(6) { transition-delay: 200ms; }
+.reveal-stagger > *:nth-child(n+7) { transition-delay: 220ms; }
 
 /* Career Milestones: Smooth GPU Glide in from Left */
 .timeline-item.reveal {
   opacity: 0;
-  transform: translate3d(-60px, 0, 0) scale(0.97);
-  transition: opacity 0.65s cubic-bezier(0.16, 1, 0.3, 1),
-              transform 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+  transform: translate3d(-44px, 0, 0) scale(0.98);
+  transition: opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.48s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .timeline-item.reveal.is-visible {
@@ -3360,21 +3362,20 @@ h1, h2, h3, h4, h5 {
   transform: translate3d(0, 0, 0) scale(1);
 }
 
-/* Sequential Stagger Delays for Timeline Milestones (Strict Top-to-Bottom Order) */
-.timeline.reveal-stagger > .timeline-item:nth-child(1) { transition-delay: 60ms; }
-.timeline.reveal-stagger > .timeline-item:nth-child(2) { transition-delay: 160ms; }
-.timeline.reveal-stagger > .timeline-item:nth-child(3) { transition-delay: 260ms; }
-.timeline.reveal-stagger > .timeline-item:nth-child(4) { transition-delay: 360ms; }
-.timeline.reveal-stagger > .timeline-item:nth-child(5) { transition-delay: 460ms; }
-.timeline.reveal-stagger > .timeline-item:nth-child(6) { transition-delay: 560ms; }
-.timeline.reveal-stagger > .timeline-item:nth-child(n+7) { transition-delay: 660ms; }
+/* Sequential Stagger Delays for Timeline Milestones */
+.timeline.reveal-stagger > .timeline-item:nth-child(1) { transition-delay: 30ms; }
+.timeline.reveal-stagger > .timeline-item:nth-child(2) { transition-delay: 90ms; }
+.timeline.reveal-stagger > .timeline-item:nth-child(3) { transition-delay: 150ms; }
+.timeline.reveal-stagger > .timeline-item:nth-child(4) { transition-delay: 210ms; }
+.timeline.reveal-stagger > .timeline-item:nth-child(5) { transition-delay: 260ms; }
+.timeline.reveal-stagger > .timeline-item:nth-child(n+6) { transition-delay: 300ms; }
 
 /* Core Disciplines & Craft: Smooth GPU Glide Up */
 .disciplines-grid > .discipline-card.reveal {
   opacity: 0;
-  transform: translate3d(0, 40px, 0) scale(0.97);
-  transition: opacity 0.65s cubic-bezier(0.16, 1, 0.3, 1),
-              transform 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+  transform: translate3d(0, 30px, 0) scale(0.98);
+  transition: opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.48s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .disciplines-grid > .discipline-card.reveal.is-visible {
@@ -3383,12 +3384,12 @@ h1, h2, h3, h4, h5 {
 }
 
 /* Sequential Stagger Delays for Disciplines (1 to 6) */
-.disciplines-grid.reveal-stagger > .discipline-card:nth-child(1) { transition-delay: 50ms; }
-.disciplines-grid.reveal-stagger > .discipline-card:nth-child(2) { transition-delay: 120ms; }
-.disciplines-grid.reveal-stagger > .discipline-card:nth-child(3) { transition-delay: 190ms; }
-.disciplines-grid.reveal-stagger > .discipline-card:nth-child(4) { transition-delay: 260ms; }
-.disciplines-grid.reveal-stagger > .discipline-card:nth-child(5) { transition-delay: 330ms; }
-.disciplines-grid.reveal-stagger > .discipline-card:nth-child(6) { transition-delay: 400ms; }
+.disciplines-grid.reveal-stagger > .discipline-card:nth-child(1) { transition-delay: 20ms; }
+.disciplines-grid.reveal-stagger > .discipline-card:nth-child(2) { transition-delay: 70ms; }
+.disciplines-grid.reveal-stagger > .discipline-card:nth-child(3) { transition-delay: 120ms; }
+.disciplines-grid.reveal-stagger > .discipline-card:nth-child(4) { transition-delay: 170ms; }
+.disciplines-grid.reveal-stagger > .discipline-card:nth-child(5) { transition-delay: 220ms; }
+.disciplines-grid.reveal-stagger > .discipline-card:nth-child(6) { transition-delay: 260ms; }
 
 /* ==========================================================================
    LIGHT THEME COMPONENT OVERRIDES
